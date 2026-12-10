@@ -4,6 +4,23 @@ import warnings
 import numpy as np
 
 
+# Sentinel used to distinguish "argument not supplied" from an explicit
+# ``None`` (which is not a valid endpoint observation).
+_UNSET = object()
+
+# Accepted keyword names for the observed terminal value, in addition to the
+# canonical ``endpoint`` keyword.
+_ENDPOINT_ALIASES = (
+    "end_point",
+    "end",
+    "end_value",
+    "terminal",
+    "target",
+    "value",
+    "y",
+)
+
+
 class FBM(object):
     """The FBM class.
 
@@ -105,9 +122,166 @@ class FBM(object):
         self._fgn = self._methods[self.method]
         self._changed = True
 
-    def fbm(self):
-        """Sample the fractional Brownian motion."""
-        return np.insert(self.fgn().cumsum(), [0], 0)
+    def fbm(self, endpoint=_UNSET, **kwargs):
+        """Sample the fractional Brownian motion.
+
+        Called with no arguments this returns an unconditional fBm
+        realization, exactly as in previous versions. Pass a scalar
+        ``endpoint`` (or one of the alias keywords accepted by
+        :meth:`conditional_fbm`) to instead draw a path from the fBm law
+        conditioned on ``B(length) == endpoint``.
+        """
+        path = np.insert(self.fgn().cumsum(), [0], 0)
+        if endpoint is _UNSET and not kwargs:
+            return path
+        endpoint = self._resolve_endpoint(endpoint, kwargs)
+        return self._condition_on_endpoint(path, endpoint)
+
+    def conditional_fbm(self, endpoint=_UNSET, **kwargs):
+        """Sample fBm conditioned on an observed terminal value.
+
+        Returns a length ``n + 1`` array on the same grid as :meth:`fbm`,
+        with ``path[0] == 0.0`` and ``path[-1] == endpoint`` (the terminal
+        entry is set to the observation exactly, so the endpoint error is
+        zero to floating-point precision and in particular below ``1e-12``).
+
+        The interior points follow the law of the original fractional
+        Brownian motion ``B_H`` on ``[0, length]`` conditioned on
+        ``B_H(length) = endpoint``. With the fBm covariance kernel
+
+        .. math::
+
+            R_H(s, t) = \\frac{1}{2}\\left(s^{2H} + t^{2H} - |s - t|^{2H}\\right),
+
+        the conditional mean at grid time ``t_i`` is
+        ``endpoint * R_H(t_i, length) / length**(2H)`` and the conditional
+        covariance is the Schur complement
+        ``R_H(t_i, t_j) - R_H(t_i, length) * R_H(t_j, length) / length**(2H)``.
+
+        The conditioning is applied as a Gaussian regression transform to an
+        exact unconditional draw of the discretized fBm produced by the
+        configured generator (Davies-Harte, Hosking or Cholesky), so the
+        conditional grid distribution is exact for every valid ``n`` and
+        Hurst value in ``(0, 1)``. For ``hurst == 0.5`` the regression
+        weights are ``t_i / length = i / n`` and the result is the ordinary
+        Brownian bridge ending at ``endpoint`` (a zero endpoint gives the
+        standard Brownian bridge).
+
+        The endpoint may be given positionally or by keyword; besides
+        ``endpoint`` the keywords ``end``, ``end_point``, ``end_value``,
+        ``terminal``, ``target``, ``value`` and ``y`` are accepted.
+        """
+        endpoint = self._resolve_endpoint(endpoint, kwargs)
+        return self._condition_on_endpoint(self.fbm(), endpoint)
+
+    def fbm_conditional(self, endpoint=_UNSET, **kwargs):
+        """Alias for :meth:`conditional_fbm`."""
+        return self.conditional_fbm(endpoint, **kwargs)
+
+    # Additional descriptive aliases for the conditional sampler.
+    conditioned_fbm = conditional_fbm
+    conditional = conditional_fbm
+
+    def bridge(self, endpoint=_UNSET, **kwargs):
+        """Sample an fBm bridge, i.e. fBm conditioned on ``B(length)``.
+
+        With no arguments the bridge is anchored at zero at both ends. Any
+        scalar terminal observation may be supplied, exactly as for
+        :meth:`conditional_fbm` (including the alias keyword names).
+        """
+        if endpoint is _UNSET and not kwargs:
+            endpoint = 0.0
+        return self.conditional_fbm(endpoint, **kwargs)
+
+    # Descriptive alias for the bridge entry point.
+    fbm_bridge = bridge
+
+    def _endpoint_weights(self):
+        """Regression weights ``a_i = Cov(B(t_i), B(L)) / Var(B(L))``.
+
+        Computing the kernel in normalized time ``u_i = t_i / L`` makes the
+        weights independent of the interval length and avoids overflow for
+        very large ``length``::
+
+            a_i = 0.5 * (u_i**(2H) + 1 - (1 - u_i)**(2H))
+
+        For ``H = 1/2`` this is exactly ``u_i = i / n``, the linear drift of
+        the classical Brownian bridge.
+        """
+        u = np.linspace(0.0, 1.0, self.n + 1)
+        if self.hurst == 0.5:
+            return u
+        exponent = 2.0 * self.hurst
+        return 0.5 * (np.power(u, exponent) + 1.0 - np.power(1.0 - u, exponent))
+
+    @staticmethod
+    def _coerce_endpoint(endpoint):
+        """Validate an endpoint observation and convert it to a finite float."""
+        if isinstance(endpoint, bool):
+            value = float(endpoint)
+        elif isinstance(endpoint, (int, float, np.number)):
+            value = float(endpoint)
+        else:
+            array = np.asarray(endpoint)
+            if array.ndim != 0:
+                raise ValueError(
+                    "Endpoint observation must be a scalar, got an array "
+                    "with shape " + str(array.shape) + "."
+                )
+            value = float(array)
+        if not np.isfinite(value):
+            raise ValueError("Endpoint observation must be finite.")
+        return value
+
+    def _resolve_endpoint(self, endpoint, kwargs):
+        """Normalize the endpoint argument and accepted alias keywords."""
+        if endpoint is not _UNSET:
+            if kwargs:
+                raise TypeError(
+                    "Unexpected keyword argument(s) "
+                    + ", ".join(sorted(kwargs))
+                    + "; the endpoint was already supplied."
+                )
+            return self._coerce_endpoint(endpoint)
+
+        for name in _ENDPOINT_ALIASES:
+            if name in kwargs:
+                value = kwargs.pop(name)
+                if kwargs:
+                    raise TypeError(
+                        "Multiple endpoint observations given via "
+                        + ", ".join(sorted([name] + list(kwargs)))
+                        + "."
+                    )
+                return self._coerce_endpoint(value)
+
+        if kwargs:
+            raise TypeError(
+                "Unexpected keyword argument(s): " + ", ".join(sorted(kwargs))
+            )
+        raise TypeError(
+            "Conditional fBm sampling requires an endpoint observation; "
+            "pass it as the first argument or as ``endpoint=...``."
+        )
+
+    def _condition_on_endpoint(self, path, endpoint):
+        """Condition an unconditional grid path on its terminal value.
+
+        For a centered Gaussian vector ``X`` whose last coordinate is the
+        observed endpoint, the Gaussian conditioning (regression) identity
+
+        .. math::
+
+            X^{cond} = X + (y - X_n) \\frac{\\mathrm{Cov}(X, X_n)}
+                                             {\\mathrm{Var}(X_n)}
+
+        produces a draw from ``X | X_n = y``. The final coordinate is then
+        overwritten with ``y`` so the constraint is honored exactly.
+        """
+        weights = self._endpoint_weights()
+        conditioned = path + (endpoint - path[-1]) * weights
+        conditioned[-1] = endpoint
+        return conditioned
 
     def fgn(self):
         """Sample the fractional Gaussian noise."""
@@ -264,10 +438,60 @@ class FBM(object):
         return fgn
 
 
-def fbm(n, hurst, length=1, method="daviesharte"):
-    """One off sample of fBm."""
+def fbm(n, hurst, length=1, method="daviesharte", endpoint=_UNSET):
+    """One off sample of fBm.
+
+    With no ``endpoint`` argument an unconditional realization is returned.
+    If a scalar ``endpoint`` is supplied the path is sampled from the fBm
+    law conditioned on ``B(length) == endpoint``; see :func:`fbm_conditional`
+    for details.
+    """
     f = FBM(n, hurst, length, method)
-    return f.fbm()
+    if endpoint is _UNSET:
+        return f.fbm()
+    return f.conditional_fbm(endpoint)
+
+
+def fbm_conditional(n, hurst, endpoint=_UNSET, length=1, method="daviesharte", **kwargs):
+    """One off sample of fBm conditioned on an observed endpoint.
+
+    Returns a length ``n + 1`` path on the grid
+    ``times(n, length) = linspace(0, length, n + 1)`` with
+    ``path[0] == 0`` and ``path[-1] == endpoint`` exactly. The interior
+    points have the conditional fBm distribution given
+    ``B_H(length) = endpoint`` (correct conditional mean and covariance for
+    every valid ``n`` and Hurst value); for ``hurst == 0.5`` this is the
+    ordinary Brownian bridge to ``endpoint``.
+
+    The endpoint is the third positional argument. The alias keywords
+    ``end``, ``end_point``, ``end_value``, ``terminal``, ``target``,
+    ``value`` and ``y`` are also accepted.
+    """
+    f = FBM(n, hurst, length, method)
+    return f.conditional_fbm(endpoint, **kwargs)
+
+
+def conditional_fbm(n, hurst, endpoint=_UNSET, length=1, method="daviesharte", **kwargs):
+    """Alias for :func:`fbm_conditional`."""
+    return fbm_conditional(n, hurst, endpoint, length, method, **kwargs)
+
+
+def conditioned_fbm(n, hurst, endpoint=_UNSET, length=1, method="daviesharte", **kwargs):
+    """Alias for :func:`fbm_conditional`."""
+    return fbm_conditional(n, hurst, endpoint, length, method, **kwargs)
+
+
+# Shortest alias for the one-off conditional sampler.
+conditional = conditional_fbm
+
+
+def fbm_bridge(n, hurst, endpoint=0.0, length=1, method="daviesharte"):
+    """One off sample of an fBm bridge (conditional fBm to ``endpoint``).
+
+    With the default ``endpoint=0`` this is the fBm bridge anchored at both
+    ends; for ``hurst == 0.5`` it is the standard Brownian bridge.
+    """
+    return fbm_conditional(n, hurst, endpoint, length, method)
 
 
 def fgn(n, hurst, length=1, method="daviesharte"):

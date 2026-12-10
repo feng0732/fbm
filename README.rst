@@ -88,6 +88,74 @@ For one-off samples of fBm or fGn there are separate functions available:
     # Get the times associated with the fBm
     t_values = times(n=1024, length=1)
 
+
+conditional fractional Brownian motion
+--------------------------------------
+
+In addition to unconditional realizations, ``FBM`` can sample paths that are
+conditioned on an observed terminal value ``B_H(length) = endpoint``. The
+returned path lives on the same grid as ``fbm()``, starts at 0 and ends at
+``endpoint`` exactly (the terminal entry is set to the observation, so the
+endpoint error is zero and in particular below ``1e-12``). All interior
+points retain the uncertainty of the original process conditional on that
+endpoint: their conditional mean is
+``endpoint * R_H(t, length) / length**(2H)`` and their mutual covariance is
+the Gaussian Schur complement of the fBm covariance kernel. The
+conditioning is applied as a regression transform to an exact unconditional
+draw, so the result is exact for every valid ``n`` and Hurst value and
+works with all three generators (including the Davies-Harte to Hosking
+fallback). For ``hurst == 0.5`` the result is the ordinary Brownian bridge
+ending at ``endpoint`` (with ``endpoint=0`` the standard bridge).
+
+Usage via the class:
+
+.. code-block:: python
+
+    from fbm import FBM
+
+
+    f = FBM(n=1024, hurst=0.75, length=1, method='daviesharte')
+
+    # Path conditioned on B_H(1) == 1.5; path[-1] == 1.5 exactly.
+    conditioned = f.conditional_fbm(endpoint=1.5)
+
+    # Aliases and convenience entry points:
+    conditioned = f.fbm_conditional(1.5)
+    bridge = f.bridge()          # fBm bridge anchored at zero at both ends
+    bridge = f.bridge(endpoint=1.5)
+    conditioned = f.fbm(endpoint=1.5)   # optional endpoint on fbm()
+
+The endpoint can be passed positionally or with the keyword names
+``endpoint``, ``end``, ``end_point``, ``end_value``, ``terminal``,
+``target``, ``value`` and ``y``. Calling ``f.fbm()`` with no endpoint is
+unchanged and still returns an unconditional realization.
+
+For one-off conditional samples there is a separate function:
+
+.. code-block:: python
+
+    from fbm import fbm_conditional, conditional_fbm, fbm_bridge
+
+
+    # Third positional argument is the observed endpoint.
+    conditioned = fbm_conditional(n=1024, hurst=0.75, endpoint=1.5, length=1)
+
+    # ``conditional_fbm`` is an alias of ``fbm_conditional``.
+    conditioned = conditional_fbm(1024, 0.75, 1.5)
+
+    # Zero-endpoint (or arbitrary-endpoint) fBm bridge.
+    bridge = fbm_bridge(n=1024, hurst=0.75)
+    bridge = fbm_bridge(n=1024, hurst=0.5, endpoint=0.0)  # Brownian bridge
+
+For simulating many conditional realizations with fixed parameters, reuse the
+same ``FBM`` instance so its cached covariance / eigenvalues are reused:
+
+.. code-block:: python
+
+    f = FBM(n=256, hurst=0.6, length=1)
+    paths = [f.conditional_fbm(endpoint=0.0) for _ in range(1000)]
+
+
 For fastest performance use the Davies and Harte method. Note that the
 Davies and Harte method can fail if the Hurst parameter ``hurst`` is close to
 1 and there are a small amount of increments ``n``. If this occurs, a warning
