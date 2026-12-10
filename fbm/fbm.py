@@ -129,7 +129,33 @@ class FBM(object):
 
     def _autocovariance(self, k):
         """Autocovariance for fgn."""
-        return 0.5 * (abs(k - 1) ** (2 * self.hurst) - 2 * abs(k) ** (2 * self.hurst) + abs(k + 1) ** (2 * self.hurst))
+        k = abs(k)
+        if k == 0:
+            return 1.0
+        if k == 1:
+            return 0.5 * (2.0 ** (2 * self.hurst) - 2.0)
+        # For k >= 2 the defining second difference
+        #   0.5 * ((k + 1)^2H - 2 k^2H + (k - 1)^2H)
+        # suffers catastrophic cancellation in floating point, since the true
+        # value ~ H(2H - 1) k^(2H - 2) is ~k^2 times smaller than each term.
+        # Instead sum its convergent binomial series
+        #   gamma(k) = sum_{m >= 1} binom(2H, 2m) k^(2H - 2m),
+        # whose terms all share one sign, so evaluation is stable to machine
+        # precision for any lag. At H = 1/2 every coefficient vanishes, so
+        # the white noise limit stays exactly zero.
+        a = 2.0 * self.hurst
+        k = float(k)
+        k2 = k * k
+        # term m = 1: binom(a, 2) * k^(a - 2)
+        term = 0.5 * a * (a - 1.0) * k ** (a - 2.0)
+        total = term
+        for m in range(1, 64):
+            # binom(a, 2m + 2) / binom(a, 2m) = (a - 2m)(a - 2m - 1) / ((2m + 1)(2m + 2))
+            term *= (a - 2.0 * m) * (a - 2.0 * m - 1.0) / ((2.0 * m + 1.0) * (2.0 * m + 2.0) * k2)
+            total += term
+            if abs(term) <= 1e-16 * abs(total):
+                break
+        return total
 
     def _daviesharte(self, gn):
         """Generate a fgn realization using Davies-Harte method.
