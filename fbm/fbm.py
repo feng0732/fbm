@@ -173,10 +173,16 @@ class FBM(object):
                 "invalid for Davies-Harte method. Reverting to Hosking method."
                 " Occurs when n is small and Hurst is close to 1. "
             )
-            # Set method to hosking for future samples.
-            self.method = "hosking"
-            # Don"t need to store eigenvals anymore.
+            # Fall back to Hosking for this realization only. Do not switch
+            # self.method, otherwise a later call with parameters that are
+            # valid for Davies-Harte would keep using Hosking and the result
+            # of a reused instance would differ from a fresh one given the
+            # same random state.
             self._eigenvals = None
+            # Force the Hosking cache to be rebuilt for the current
+            # parameters; the covariance may have been cached for a different
+            # combination of n and hurst.
+            self._changed = True
             return self._hosking(gn)
 
         # Generate second sequence of i.i.d. standard normals

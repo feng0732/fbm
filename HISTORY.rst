@@ -1,3 +1,11 @@
+0.3.1: 2026-12-10
+~~~~~~~~~~~~~~~~~
+
+* ``daviesharte`` fallback to Hosking now applies only to the realization that
+  triggered it. The ``method`` attribute no longer changes, so a reused ``FBM``
+  instance produces the same samples as a freshly created one once the
+  parameters are valid for Davies-Harte again.
+
 0.3.0: 2019-05-27
 ~~~~~~~~~~~~~~~~~
 

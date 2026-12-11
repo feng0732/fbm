@@ -91,8 +91,10 @@ For one-off samples of fBm or fGn there are separate functions available:
 For fastest performance use the Davies and Harte method. Note that the
 Davies and Harte method can fail if the Hurst parameter ``hurst`` is close to
 1 and there are a small amount of increments ``n``. If this occurs, a warning
-is printed to the console and it will fallback to using Hosking's method to
-generate the realization. See page 412 of the following paper for a more
+is printed to the console and that realization will be generated with Hosking's
+method instead. The ``method`` attribute is left unchanged, so a later sample
+with parameters that are valid for Davies and Harte uses the requested method
+again. See page 412 of the following paper for a more
 detailed explanation:
 
 * Wood, Andrew TA, and Grace Chan. "Simulation of stationary Gaussian processes
